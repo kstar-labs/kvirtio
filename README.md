@@ -80,6 +80,11 @@ kvirtio_queue_push(&queue, (uint16_t)id);
 `KVIRTIO_QUEUE_ALIGN`（4096 字节）对齐。`memory` 必须至少为
 `KVIRTIO_QUEUE_MEMORY_SIZE(size)` 字节；`size` 必须是非零 2 的幂。
 
+宿主 transport 必须保证实际设备 queue 大小与传给 `kvirtio_queue_init()` 的
+`size` 一致。legacy virtio-pci 的 queue size 是设备定义的只读寄存器，不能由
+驱动改小；宿主应在分配 queue 内存前读取实际大小。`setup_queue` 可以拒绝不匹配
+的大小。库本身不查询 queue size。
+
 IRQ handler 由宿主实现：
 
 ```c
