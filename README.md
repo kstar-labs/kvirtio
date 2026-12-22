@@ -16,6 +16,10 @@ PCI、MMIO、GIC、IOAPIC、IRQ 或设备类型（net/block）逻辑。
 - avail push、used pop、内存屏障、queue notify；
 - 设备配置空间读取（8/16/32/64-bit，支持窄访问回退）。
 
+热路径上的 descriptor alloc/free、avail push、used pop、notify 和 IRQ ack
+以 `static inline` 形式放在公共头文件里，避免每个 packet 跨翻译单元调用；
+状态机和 queue init/setup 仍在 KPM 实现对象中。
+
 宿主负责：
 
 - transport 实现：x86 legacy virtio-pci I/O BAR、AArch64 legacy virtio-mmio；

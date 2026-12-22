@@ -144,7 +144,17 @@ bool kvirtio_device_negotiate(struct kvirtio_device *dev, uint64_t wanted);
 bool kvirtio_device_ready(struct kvirtio_device *dev);
 void kvirtio_device_fail(struct kvirtio_device *dev);
 void kvirtio_device_reset(struct kvirtio_device *dev);
-void kvirtio_device_ack_interrupt(struct kvirtio_device *dev);
+static inline bool kvirtio_transport_valid(const struct kvirtio_device *dev)
+{
+    return dev != NULL && dev->ops != NULL;
+}
+
+static inline void kvirtio_device_ack_interrupt(struct kvirtio_device *dev)
+{
+    if (!kvirtio_transport_valid(dev) || dev->ops->ack_interrupt == NULL)
+        return;
+    dev->ops->ack_interrupt(dev->ops->ctx);
+}
 
 /* Read device-specific configuration. Returns 0 when unavailable. */
 uint8_t kvirtio_config_read8(const struct kvirtio_device *dev, uint32_t offset);
@@ -167,20 +177,113 @@ bool kvirtio_queue_init(struct kvirtio_queue *queue,
 /* Program a queue address in the transport. `pa` must be KM-aligned. */
 bool kvirtio_queue_setup(struct kvirtio_queue *queue, uint64_t pa);
 
+static inline void kvirtio_memory_barrier(void)
+{
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+}
+
 /* Allocate/free descriptors from the queue's LIFO free list. */
-int kvirtio_queue_alloc_desc(struct kvirtio_queue *queue);
-void kvirtio_queue_free_desc(struct kvirtio_queue *queue, uint16_t id);
-void kvirtio_queue_free_chain(struct kvirtio_queue *queue, uint16_t head);
+static inline int kvirtio_queue_alloc_desc(struct kvirtio_queue *queue)
+{
+    uint16_t id;
+
+    if (queue == NULL || queue->desc == NULL ||
+        queue->free_head >= queue->size)
+        return -1;
+    id = queue->free_head;
+    if ((queue->desc[id].flags & KVIRTIO_DESC_F_NEXT) != 0U)
+        queue->free_head = queue->desc[id].next;
+    else
+        queue->free_head = queue->size;
+    queue->desc[id].addr = 0U;
+    queue->desc[id].len = 0U;
+    queue->desc[id].flags = 0U;
+    queue->desc[id].next = 0U;
+    return (int)id;
+}
+
+static inline void kvirtio_queue_free_desc(struct kvirtio_queue *queue,
+                                           uint16_t id)
+{
+    if (queue == NULL || queue->desc == NULL || id >= queue->size)
+        return;
+    queue->desc[id].addr = 0U;
+    queue->desc[id].len = 0U;
+    queue->desc[id].next = queue->free_head;
+    queue->desc[id].flags =
+        (uint16_t)((queue->free_head < queue->size)
+                       ? KVIRTIO_DESC_F_NEXT
+                       : 0U);
+    queue->free_head = id;
+}
+
+static inline void kvirtio_queue_free_chain(struct kvirtio_queue *queue,
+                                            uint16_t head)
+{
+    uint16_t id;
+
+    if (queue == NULL || queue->desc == NULL)
+        return;
+    id = head;
+    while (id < queue->size) {
+        bool has_next =
+            (queue->desc[id].flags & KVIRTIO_DESC_F_NEXT) != 0U;
+        uint16_t next = queue->desc[id].next;
+
+        kvirtio_queue_free_desc(queue, id);
+        if (!has_next)
+            break;
+        id = next;
+    }
+}
 
 /* Publish a descriptor-chain head to the available ring. */
-bool kvirtio_queue_push(struct kvirtio_queue *queue, uint16_t head);
+static inline bool kvirtio_queue_push(struct kvirtio_queue *queue,
+                                      uint16_t head)
+{
+    uint16_t idx;
+
+    if (queue == NULL || queue->avail_idx == NULL ||
+        queue->avail_ring == NULL || head >= queue->size)
+        return false;
+    idx = *queue->avail_idx;
+    queue->avail_ring[idx & (uint16_t)(queue->size - 1U)] = head;
+    kvirtio_memory_barrier();
+    *queue->avail_idx = (uint16_t)(idx + 1U);
+    kvirtio_memory_barrier();
+    return true;
+}
 
 /* Pop one completion from the used ring. Returns false when none is ready. */
-bool kvirtio_queue_pop_used(struct kvirtio_queue *queue,
-                            struct kvirtio_used_elem *elem);
+static inline bool kvirtio_queue_pop_used(struct kvirtio_queue *queue,
+                                          struct kvirtio_used_elem *elem)
+{
+    uint16_t idx;
+    struct kvirtio_used_elem used;
+
+    if (queue == NULL || elem == NULL || queue->used_idx == NULL ||
+        queue->used_ring == NULL)
+        return false;
+    kvirtio_memory_barrier();
+    idx = *queue->used_idx;
+    if (idx == queue->last_used)
+        return false;
+    used = queue->used_ring[queue->last_used &
+                            (uint16_t)(queue->size - 1U)];
+    queue->last_used = (uint16_t)(queue->last_used + 1U);
+    elem->id = used.id;
+    elem->len = used.len;
+    return true;
+}
 
 /* Notify the device that a queue has new available entries. */
-void kvirtio_queue_notify(struct kvirtio_queue *queue);
+static inline void kvirtio_queue_notify(struct kvirtio_queue *queue)
+{
+    if (queue == NULL || !kvirtio_transport_valid(queue->dev) ||
+        queue->dev->ops->notify == NULL)
+        return;
+    queue->dev->ops->notify(queue->dev->ops->ctx, queue->qsel);
+}
 
 #ifdef __cplusplus
 }
@@ -207,19 +310,9 @@ static void kvirtio_zero_memory(void *ptr, size_t len)
     }
 }
 
-static void kvirtio_memory_barrier(void)
-{
-    __atomic_thread_fence(__ATOMIC_SEQ_CST);
-}
-
 static bool kvirtio_is_power_of_two(uint16_t value)
 {
     return value != 0U && (value & (uint16_t)(value - 1U)) == 0U;
-}
-
-static bool kvirtio_transport_valid(const struct kvirtio_device *dev)
-{
-    return dev != NULL && dev->ops != NULL;
 }
 
 bool kvirtio_device_begin(struct kvirtio_device *dev,
@@ -318,13 +411,6 @@ void kvirtio_device_reset(struct kvirtio_device *dev)
     dev->device_features = 0U;
     dev->driver_features = 0U;
     dev->status = 0U;
-}
-
-void kvirtio_device_ack_interrupt(struct kvirtio_device *dev)
-{
-    if (!kvirtio_transport_valid(dev) || dev->ops->ack_interrupt == NULL)
-        return;
-    dev->ops->ack_interrupt(dev->ops->ctx);
 }
 
 uint8_t kvirtio_config_read8(const struct kvirtio_device *dev, uint32_t offset)
@@ -443,102 +529,6 @@ bool kvirtio_queue_setup(struct kvirtio_queue *queue, uint64_t pa)
     return queue->dev->ops->setup_queue(queue->dev->ops->ctx, queue->qsel,
                                        queue->size, pa,
                                        KVIRTIO_QUEUE_ALIGN);
-}
-
-int kvirtio_queue_alloc_desc(struct kvirtio_queue *queue)
-{
-    uint16_t id;
-
-    if (queue == NULL || queue->desc == NULL ||
-        queue->free_head >= queue->size)
-        return -1;
-    id = queue->free_head;
-    if ((queue->desc[id].flags & KVIRTIO_DESC_F_NEXT) != 0U)
-        queue->free_head = queue->desc[id].next;
-    else
-        queue->free_head = queue->size;
-    queue->desc[id].addr = 0U;
-    queue->desc[id].len = 0U;
-    queue->desc[id].flags = 0U;
-    queue->desc[id].next = 0U;
-    return (int)id;
-}
-
-void kvirtio_queue_free_desc(struct kvirtio_queue *queue, uint16_t id)
-{
-    if (queue == NULL || queue->desc == NULL || id >= queue->size)
-        return;
-    queue->desc[id].addr = 0U;
-    queue->desc[id].len = 0U;
-    queue->desc[id].next = queue->free_head;
-    queue->desc[id].flags =
-        (uint16_t)((queue->free_head < queue->size)
-                       ? KVIRTIO_DESC_F_NEXT
-                       : 0U);
-    queue->free_head = id;
-}
-
-void kvirtio_queue_free_chain(struct kvirtio_queue *queue, uint16_t head)
-{
-    uint16_t id;
-
-    if (queue == NULL || queue->desc == NULL)
-        return;
-    id = head;
-    while (id < queue->size) {
-        bool has_next =
-            (queue->desc[id].flags & KVIRTIO_DESC_F_NEXT) != 0U;
-        uint16_t next = queue->desc[id].next;
-
-        kvirtio_queue_free_desc(queue, id);
-        if (!has_next)
-            break;
-        id = next;
-    }
-}
-
-bool kvirtio_queue_push(struct kvirtio_queue *queue, uint16_t head)
-{
-    uint16_t idx;
-
-    if (queue == NULL || queue->avail_idx == NULL ||
-        queue->avail_ring == NULL || head >= queue->size)
-        return false;
-    idx = *queue->avail_idx;
-    queue->avail_ring[idx & (uint16_t)(queue->size - 1U)] = head;
-    kvirtio_memory_barrier();
-    *queue->avail_idx = (uint16_t)(idx + 1U);
-    kvirtio_memory_barrier();
-    return true;
-}
-
-bool kvirtio_queue_pop_used(struct kvirtio_queue *queue,
-                            struct kvirtio_used_elem *elem)
-{
-    uint16_t idx;
-    struct kvirtio_used_elem used;
-
-    if (queue == NULL || elem == NULL || queue->used_idx == NULL ||
-        queue->used_ring == NULL)
-        return false;
-    kvirtio_memory_barrier();
-    idx = *queue->used_idx;
-    if (idx == queue->last_used)
-        return false;
-    used = queue->used_ring[queue->last_used &
-                            (uint16_t)(queue->size - 1U)];
-    queue->last_used = (uint16_t)(queue->last_used + 1U);
-    elem->id = used.id;
-    elem->len = used.len;
-    return true;
-}
-
-void kvirtio_queue_notify(struct kvirtio_queue *queue)
-{
-    if (queue == NULL || !kvirtio_transport_valid(queue->dev) ||
-        queue->dev->ops->notify == NULL)
-        return;
-    queue->dev->ops->notify(queue->dev->ops->ctx, queue->qsel);
 }
 
 #ifdef __cplusplus

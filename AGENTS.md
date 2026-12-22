@@ -15,5 +15,7 @@
   the layout macros without updating the tests.
 - Keep the seq-cst fences in push/pop; they are the only synchronization
   between the driver and the device.
+- Hot path queue operations are static inline in the public header. Do not
+  move them back out-of-line without measuring the per-packet call overhead.
 - Add tests for every status, feature, queue-wrap or free-list change. Run
   `make check` before committing.
