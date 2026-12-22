@@ -1,0 +1,22 @@
+[package]
+name = "kvirtio"
+version = "0.1.0"
+license = "MIT"
+contract = "kvirtio-host-1"
+repository = "https://github.com/kstar-labs/kvirtio"
+include = ["include"]
+
+[build]
+sources = ["kpm/kvirtio_impl.c"]
+
+[support]
+arch = ["any"]
+platform = ["any"]
+
+[[artifact]]
+from = "include/kvirtio.h"
+to = "include/kvirtio.h"
+
+[[dependency]]
+name = "ktypes"
+version = "^0.1"
