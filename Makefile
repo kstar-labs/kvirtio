@@ -12,6 +12,7 @@ AR ?= ar
 CFLAGS ?= -std=gnu11 -O2 -g
 WARN ?= -Wall -Wextra -Werror
 KTYPES_INCLUDE ?= ../ktypes/include
+KD_INCLUDE ?= ../kd/include
 
 BUILD_DIR ?= build
 OBJ_DIR := $(BUILD_DIR)/obj
@@ -42,7 +43,7 @@ $(SINGLE_HEADER): $(HEADER)
 $(IMPL_OBJ): kpm/kvirtio_impl.c $(HEADER)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(WARN) $(CORE_CFLAGS) -Iinclude \
-		-I$(KTYPES_INCLUDE) -MMD -MP -c $< -o $@
+		-I$(KTYPES_INCLUDE) -I$(KD_INCLUDE) -MMD -MP -c $< -o $@
 
 $(LIB): $(IMPL_OBJ)
 	@mkdir -p $(dir $@)
@@ -50,7 +51,7 @@ $(LIB): $(IMPL_OBJ)
 
 $(TEST_OBJ): tests/test_kvirtio.c $(HEADER)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) $(WARN) -Iinclude -I$(KTYPES_INCLUDE) \
+	$(CC) $(CFLAGS) $(WARN) -Iinclude -I$(KTYPES_INCLUDE) -I$(KD_INCLUDE) \
 		-MMD -MP -c $< -o $@
 
 $(TEST): $(TEST_OBJ) $(IMPL_OBJ)
@@ -62,7 +63,7 @@ test: $(TEST)
 $(FREESTANDING_OBJ): tests/freestanding.c $(HEADER)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(WARN) $(CORE_CFLAGS) -Iinclude \
-		-I$(KTYPES_INCLUDE) -MMD -MP -c $< -o $@
+		-I$(KTYPES_INCLUDE) -I$(KD_INCLUDE) -MMD -MP -c $< -o $@
 
 check-freestanding: $(FREESTANDING_OBJ)
 

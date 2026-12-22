@@ -1,8 +1,8 @@
 [package]
 name = "kvirtio"
-version = "0.1.0"
+version = "0.2.0"
 license = "MIT"
-contract = "kvirtio-host-1"
+contract = "kvirtio-host-2"
 repository = "https://github.com/kstar-labs/kvirtio"
 include = ["include"]
 
@@ -20,3 +20,7 @@ to = "include/kvirtio.h"
 [[dependency]]
 name = "ktypes"
 version = "^0.1"
+
+[[dependency]]
+name = "kd"
+version = "^0.2"
